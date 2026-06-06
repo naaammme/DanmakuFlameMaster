@@ -19,6 +19,7 @@ package master.flame.danmaku.ui.widget;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.PixelFormat;
+import android.os.Build;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.AttributeSet;
@@ -75,12 +76,6 @@ public class DanmakuSurfaceView extends SurfaceView implements IDanmakuView, IDa
     private final Object mCanvasLock = new Object();
 
     private boolean mResumePendingAfterSurfaceRecreated;
-
-    private boolean mPreparePending;
-
-    private BaseDanmakuParser mPendingParser;
-
-    private DanmakuContext mPendingConfig;
 
     public DanmakuSurfaceView(Context context) {
         super(context);
@@ -156,15 +151,8 @@ public class DanmakuSurfaceView extends SurfaceView implements IDanmakuView, IDa
     public void surfaceCreated(SurfaceHolder surfaceHolder) {
         isSurfaceCreated = true;
         clear();
-        if (mPreparePending) {
-            BaseDanmakuParser parser = mPendingParser;
-            DanmakuContext config = mPendingConfig;
-            mPreparePending = false;
-            mPendingParser = null;
-            mPendingConfig = null;
-            if (parser != null && config != null) {
-                prepare(parser, config);
-            }
+        if (handler != null && getWidth() > 0 && getHeight() > 0) {
+            handler.notifyDispSizeChanged(getWidth(), getHeight());
         }
         DrawHandler drawHandler = handler;
         if (mResumePendingAfterSurfaceRecreated && drawHandler != null && drawHandler.isPrepared() && mDanmakuVisible) {
@@ -175,7 +163,7 @@ public class DanmakuSurfaceView extends SurfaceView implements IDanmakuView, IDa
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        if (handler != null) {
+        if (handler != null && width > 0 && height > 0) {
             handler.notifyDispSizeChanged(width, height);
         }
     }
@@ -206,12 +194,6 @@ public class DanmakuSurfaceView extends SurfaceView implements IDanmakuView, IDa
 
     private synchronized void stopDraw() {
         mResumePendingAfterSurfaceRecreated = false;
-        if (mPendingParser != null) {
-            mPendingParser.release();
-        }
-        mPreparePending = false;
-        mPendingParser = null;
-        mPendingConfig = null;
         if (handler != null) {
             handler.quit();
             handler = null;
@@ -264,15 +246,6 @@ public class DanmakuSurfaceView extends SurfaceView implements IDanmakuView, IDa
 
     @Override
     public void prepare(BaseDanmakuParser parser, DanmakuContext config) {
-        if (!isViewReady()) {
-            mPreparePending = true;
-            mPendingParser = parser;
-            mPendingConfig = config;
-            return;
-        }
-        mPreparePending = false;
-        mPendingParser = null;
-        mPendingConfig = null;
         prepare();
         handler.setConfig(config);
         handler.setParser(parser);
@@ -562,6 +535,9 @@ public class DanmakuSurfaceView extends SurfaceView implements IDanmakuView, IDa
 
     @Override
     public boolean isHardwareAccelerated() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.HONEYCOMB) {
+            return super.isHardwareAccelerated();
+        }
         return false;
     }
 
