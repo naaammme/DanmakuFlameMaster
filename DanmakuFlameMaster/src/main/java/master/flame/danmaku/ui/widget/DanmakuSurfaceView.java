@@ -173,8 +173,8 @@ public class DanmakuSurfaceView extends SurfaceView implements IDanmakuView, IDa
         DrawHandler drawHandler = handler;
         boolean wasRendering = drawHandler != null && drawHandler.isPrepared() && !drawHandler.isStop();
         isSurfaceCreated = false;
-        mResumePendingAfterSurfaceRecreated = wasRendering;
         if (wasRendering) {
+            mResumePendingAfterSurfaceRecreated = true;
             drawHandler.pause();
         }
     }

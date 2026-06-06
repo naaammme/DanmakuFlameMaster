@@ -26,8 +26,6 @@ import android.os.Message;
 import android.util.DisplayMetrics;
 import android.view.Choreographer;
 
-import java.util.LinkedList;
-
 import master.flame.danmaku.api.PlayerDanmakuSync;
 import master.flame.danmaku.danmaku.model.AbsDanmakuSync;
 import master.flame.danmaku.danmaku.model.AbsDisplayer;
@@ -45,6 +43,8 @@ public class DrawHandler extends Handler {
 
     private DanmakuContext mContext;
     private FrameCallback mFrameCallback;
+
+    private boolean mHasPendingFrameCallback;
 
     public interface Callback {
         public void prepared();
@@ -113,7 +113,11 @@ public class DrawHandler extends Handler {
 
     private static final int MAX_RECORD_SIZE = 500;
 
-    private LinkedList<Long> mDrawTimes = new LinkedList<>();
+    private final long[] mRenderingTimes = new long[MAX_RECORD_SIZE];
+
+    private int mRenderingTimeCount;
+
+    private int mRenderingTimeCursor;
 
     private UpdateThread mThread;
 
@@ -261,7 +265,7 @@ public class DrawHandler extends Handler {
                 quitFlag = false;
                 if (mReady) {
                     mRenderingState.reset();
-                    mDrawTimes.clear();
+                    resetRenderingTimeRecords();
                     mTimeBase = SystemClock.uptimeMillis() - pausedPosition;
                     timer.update(pausedPosition);
                     removeMessages(RESUME);
@@ -327,11 +331,7 @@ public class DrawHandler extends Handler {
                     notifyRendering();
                     quitUpdateThread();
                 }
-                if (mFrameCallback != null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-                        Choreographer.getInstance().removeFrameCallback(mFrameCallback);
-                    }
-                }
+                cancelFrameCallback();
                 if (what == QUIT){
                     if (this.drawTask != null){
                         this.drawTask.quit();
@@ -405,7 +405,7 @@ public class DrawHandler extends Handler {
         removeMessages(UPDATE);
         if (d > mCordonTime2) {  // this situation may be cuased by ui-thread waiting of DanmakuView, so we sync-timer at once
             timer.add(d);
-            mDrawTimes.clear();
+            resetRenderingTimeRecords();
         }
         if (!mDanmakusVisible) {
             waitRendering(INDEFINITE_TIME);
@@ -451,7 +451,7 @@ public class DrawHandler extends Handler {
                     d = mDanmakuView.drawDanmakus();
                     if (d > mCordonTime2) {  // this situation may be cuased by ui-thread waiting of DanmakuView, so we sync-timer at once
                         timer.add(d);
-                        mDrawTimes.clear();
+                        resetRenderingTimeRecords();
                     }
                     if (!mDanmakusVisible) {
                         waitRendering(INDEFINITE_TIME);
@@ -472,16 +472,20 @@ public class DrawHandler extends Handler {
     private class FrameCallback implements Choreographer.FrameCallback {
         @Override
         public void doFrame(long frameTimeNanos) {
-            sendEmptyMessage(UPDATE);
+            mHasPendingFrameCallback = false;
+            if (!quitFlag && !mInWaitingState) {
+                sendEmptyMessage(UPDATE);
+            }
         }
     };
 
     @TargetApi(16)
     private void updateInChoreographer() {
         if (quitFlag) {
+            cancelFrameCallback();
             return;
         }
-        Choreographer.getInstance().postFrameCallback(mFrameCallback);
+        requestFrameCallback();
         long startMS = SystemClock.uptimeMillis();
         long d = syncTimer(startMS);
         if (d < 0) {
@@ -492,7 +496,7 @@ public class DrawHandler extends Handler {
         removeMessages(UPDATE);
         if (d > mCordonTime2) {  // this situation may be cuased by ui-thread waiting of DanmakuView, so we sync-timer at once
             timer.add(d);
-            mDrawTimes.clear();
+            resetRenderingTimeRecords();
         }
         if (!mDanmakusVisible) {
             waitRendering(INDEFINITE_TIME);
@@ -792,14 +796,12 @@ public class DrawHandler extends Handler {
             drawTask.requestClear();
         }
         if (mUpdateInSeparateThread) {
-            synchronized (this) {
-                mDrawTimes.clear();
-            }
+            resetRenderingTimeRecords();
             synchronized (drawTask) {
                 drawTask.notifyAll();
             }
         } else {
-            mDrawTimes.clear();
+            resetRenderingTimeRecords();
             removeMessages(UPDATE);
             sendEmptyMessage(UPDATE);
         }
@@ -829,6 +831,7 @@ public class DrawHandler extends Handler {
                 e.printStackTrace();
             }
         } else {
+            cancelFrameCallback();
             if (dTime == INDEFINITE_TIME) {
                 removeMessages(NOTIFY_RENDERING);
                 removeMessages(UPDATE);
@@ -841,26 +844,61 @@ public class DrawHandler extends Handler {
     }
 
     private synchronized long getAverageRenderingTime() {
-        int frames = mDrawTimes.size();
-        if(frames <= 0)
-            return 0;
-        Long first = mDrawTimes.peekFirst();
-        Long last = mDrawTimes.peekLast();
-        if (first == null || last == null) {
+        int frames = mRenderingTimeCount;
+        if (frames <= 0) {
             return 0;
         }
-        long dtime = last - first;
+        int firstIndex = frames == MAX_RECORD_SIZE ? mRenderingTimeCursor : 0;
+        int lastIndex = (mRenderingTimeCursor - 1 + MAX_RECORD_SIZE) % MAX_RECORD_SIZE;
+        long dtime = mRenderingTimes[lastIndex] - mRenderingTimes[firstIndex];
+        if (dtime <= 0) {
+            return 0;
+        }
         return dtime / frames;
     }
 
     private synchronized void recordRenderingTime() {
         long lastTime = SystemClock.uptimeMillis();
-        mDrawTimes.addLast(lastTime);
-        int frames = mDrawTimes.size();
-        if (frames > MAX_RECORD_SIZE) {
-            mDrawTimes.removeFirst();
-            frames = MAX_RECORD_SIZE;
+        mRenderingTimes[mRenderingTimeCursor] = lastTime;
+        mRenderingTimeCursor = (mRenderingTimeCursor + 1) % MAX_RECORD_SIZE;
+        if (mRenderingTimeCount < MAX_RECORD_SIZE) {
+            mRenderingTimeCount++;
         }
+    }
+
+    private synchronized void resetRenderingTimeRecords() {
+        mRenderingTimeCount = 0;
+        mRenderingTimeCursor = 0;
+    }
+
+    @TargetApi(16)
+    private void requestFrameCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN) {
+            return;
+        }
+        if (mFrameCallback == null) {
+            return;
+        }
+        if (mHasPendingFrameCallback) {
+            return;
+        }
+        mHasPendingFrameCallback = true;
+        Choreographer.getInstance().postFrameCallback(mFrameCallback);
+    }
+
+    @TargetApi(16)
+    private void cancelFrameCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN) {
+            return;
+        }
+        if (mFrameCallback == null) {
+            return;
+        }
+        if (!mHasPendingFrameCallback) {
+            return;
+        }
+        mHasPendingFrameCallback = false;
+        Choreographer.getInstance().removeFrameCallback(mFrameCallback);
     }
 
     public IDisplayer getDisplayer(){
