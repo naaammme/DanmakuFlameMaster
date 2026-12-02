@@ -273,7 +273,8 @@ public class CacheManagingDrawTask extends DrawTask {
             }
             if (mThread != null) {
                 try {
-                    mThread.join();
+                    // 这里在 DrawHandler 线程上执行，不能无上限等缓存线程，否则 release 会被一起挂住
+                    mThread.join(2000);
                 } catch (InterruptedException e) {
                     e.printStackTrace();
                 }

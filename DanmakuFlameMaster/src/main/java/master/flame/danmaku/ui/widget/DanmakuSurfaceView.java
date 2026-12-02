@@ -194,20 +194,29 @@ public class DanmakuSurfaceView extends SurfaceView implements IDanmakuView, IDa
 
     private synchronized void stopDraw() {
         mResumePendingAfterSurfaceRecreated = false;
-        if (handler != null) {
-            handler.quit();
-            handler = null;
-        }
+        DrawHandler drawHandler = handler;
+        handler = null;
         HandlerThread handlerThread = this.mHandlerThread;
         mHandlerThread = null;
-        if (handlerThread != null) {
-            handlerThread.quit();
+        if (handlerThread == null) {
+            return;
+        }
+        // quit() 只是投递 QUIT，QUIT 里才会执行 drawTask.quit()（释放缓存线程）并退出自己的 Looper。
+        // 紧跟 Looper.quit() 会丢弃这条消息，缓存线程就永远不会结束，并通过它的消息队列持有整个视图
+        if (drawHandler != null) {
+            drawHandler.quit();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
+                handlerThread.quitSafely();
+            }
             try {
                 handlerThread.join(2000);
             } catch (InterruptedException e) {
                 e.printStackTrace();
                 Thread.currentThread().interrupt();
             }
+        }
+        if (handlerThread.isAlive()) {
+            handlerThread.quit();
         }
     }
 
